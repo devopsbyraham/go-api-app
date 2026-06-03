@@ -1,0 +1,64 @@
+name: Go CI/CD to ArgoCD via Kustomize
+
+on:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  CONFIG_REPO_NAME: go-kustomize-config
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.20'
+
+      - name: Run Unit Tests
+        run: go test -v ./...
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Define Image Tag based on Git SHA
+        run: echo "IMAGE_TAG=$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_ENV
+
+      - name: Build and Push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+
+      - name: GitOps Handoff - Update Kustomize Config Repo
+        env:
+          INFRA_PAT: ${{ secrets.INFRA_REPO_PAT }}
+          GITHUB_USER: ${{ github.actor }}
+        run: |
+          git clone https://${GITHUB_USER}:${INFRA_PAT}@github.com/${GITHUB_USER}/${CONFIG_REPO_NAME}.git config-repo
+          cd config-repo
+
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+
+          ./kustomize edit set image dummy-image=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+
+          git config user.name "GitHub Actions Bot"
+          git config user.email "actions@github.com"
+          git add kustomization.yaml
+          git commit -m "GitOps: Update image tag to ${{ env.IMAGE_TAG }}"
+          git push https://${GITHUB_USER}:${INFRA_PAT}@github.com/${GITHUB_USER}/${CONFIG_REPO_NAME}.git main
